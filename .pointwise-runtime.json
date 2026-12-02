@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "web",
+  "setup": [],
+  "start": ["python3.11", "-B", "field_exercise.py", "start", "${POINTWISE_HOST}", "${POINTWISE_PORT}"],
+  "readiness_path": "/",
+  "verify": ["python3.11", "-B", "field_exercise.py", "verify"],
+  "demo": ["python3.11", "-B", "field_exercise.py", "demo"]
+}

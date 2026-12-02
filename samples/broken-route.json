@@ -1,0 +1,16 @@
+{
+  "title": "侧厅断点校核",
+  "nodes": [
+    {"id":"A","name":"起点"}, {"id":"X","name":"左墙"},
+    {"id":"Y","name":"右墙"}, {"id":"Z","name":"尽端"}
+  ],
+  "leads": [
+    {"id":"back","name":"反向记录线","start":"X","end":"A"},
+    {"id":"parallel","name":"平行线","start":"X","end":"A"},
+    {"id":"cut","name":"另一侧引线","start":"Y","end":"Z"}
+  ],
+  "routes": [
+    {"id":"walk","name":"拟达尽端","start":"A","leads":["back","cut"]},
+    {"id":"return","name":"绕回路线","start":"A","leads":["back","parallel"]}
+  ]
+}

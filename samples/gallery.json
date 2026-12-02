@@ -1,0 +1,18 @@
+{
+  "title": "榆桥入口厅",
+  "nodes": [
+    {"id":"A","name":"入口"}, {"id":"B","name":"入口"},
+    {"id":"X","name":"左侧展墙"}, {"id":"Y","name":"右侧展墙"}, {"id":"Z","name":"扶边"}
+  ],
+  "leads": [
+    {"id":"r","name":"左引线","start":"A","end":"X"},
+    {"id":"s","name":"右引线","start":"B","end":"Y"},
+    {"id":"e","name":"原桥线","start":"A","end":"B"},
+    {"id":"c","name":"待检扶边","start":"A","end":"Z"}
+  ],
+  "routes": [
+    {"id":"left","name":"左墙路线","start":"X","leads":["r"]},
+    {"id":"right","name":"右墙路线","start":"B","leads":["s"]},
+    {"id":"r-c","name":"扶边路线","start":"X","leads":["r","c"]}
+  ]
+}
