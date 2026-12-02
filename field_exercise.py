@@ -133,6 +133,82 @@ def exercise(*, check_fault):
             print("校样桌完成已落库，截失回件后按原号重投仍为同一实记。", flush=True)
 
 
+def _station_form(page_body, action):
+    from tests.fixtures import Forms
+    forms = [item for item in Forms(page_body).forms
+             if item.action == "/hold-proof/station" and item.hidden.get("action") == action]
+    assert len(forms) == 1, page_body
+    return forms[0]
+
+
+def _station_step(browser, page_body, action, operation):
+    form = _station_form(page_body, action)
+    reply = browser.post(form.action, dict(form.hidden, operation=operation))
+    expect(reply, 201)
+    return reply.body
+
+
+def hold_proof_demo():
+    """通过馆台网页端到端演练：可签一趟、中断一趟、取消另开一趟。"""
+    import web.server as server_module
+    from hold.client import StationClient, StationGateway
+    from web.server import open_server
+
+    with TemporaryDirectory(prefix="tactile-hold-web-") as directory:
+        root = Path(directory)
+        originals(root / "hall.db")
+        with (
+            serving(open_station("clamp", root / "clamp.db", 0)) as clamp,
+            serving(open_station("walk", root / "walk.db", 0)) as walk,
+        ):
+            gateway = StationGateway(StationClient(clamp.base), StationClient(walk.base))
+            previous = server_module.HOLD_GATEWAY
+            server_module.HOLD_GATEWAY = gateway
+            try:
+                with serving(open_server(root / "hall.db", 0)) as hall:
+                    body = expect(hall.post("/hold-proof/open", {
+                        "sample": "1", "lead": "c", "side": "0", "route": "r-c"}), 201)
+                    page = body
+                    for action, operation in (("grip", "c1"), ("release", "c2"), ("grip", "c3"),
+                                              ("start", "w1"), ("finish", "w2")):
+                        page = _station_step(hall, page, action, operation)
+                    data = json.loads(expect(hall.get("/hold-proof/status.json", attempt=1), 200))
+                    assert data["status"] == "eligible", data
+                    receipt_page = expect(hall.post("/hold-proof/issue", {"attempt": 1}), 201)
+                    receipt = json.loads(expect(hall.get("/hold-proof/receipt.json", number=1), 200))
+                    assert receipt["clamp"]["cycle"] == 3 and receipt["walk"]["cycle"] == 1
+                    print(f"联测 #1 可签，签页 #{receipt['number']}：实夹任次 3 覆盖实走任次 1 全程。", flush=True)
+                    print("整程依据 " + json.dumps(receipt["evidence"]["route_trace"], ensure_ascii=False),
+                          flush=True)
+                    assert 'data-number="1"' in receipt_page
+
+                    # 另一张原样：走线中实解后同位重夹，证中断、拒签。
+                    # 先经夹台原始入口实解第一趟仍在办的实夹（对象属于试样 #1）。
+                    expect(clamp.post("/record", {"operation": "c4", "action": "release",
+                                                  "subject": "1:c[0]"}), 200)
+                    expect(hall.post("/hold-proof/open", {
+                        "sample": "2", "lead": "c", "side": "0", "route": "r-c"}), 201)
+                    page = expect(hall.get("/hold-proof", attempt=2), 200)
+                    for action, operation in (("grip", "d1"), ("start", "x1"), ("release", "d2"),
+                                              ("grip", "d3"), ("finish", "x2")):
+                        page = _station_step(hall, page, action, operation)
+                    broken = json.loads(expect(hall.get("/hold-proof/status.json", attempt=2), 200))
+                    assert broken["status"] == "interrupted", broken
+                    refused = hall.post("/hold-proof/issue", {"attempt": 2})
+                    expect(refused, 409)
+                    print("联测 #2 走线中实解后同位重夹，已证中断，签发返回 409 且不出件。", flush=True)
+
+                    # 取消后另开，迟到旧件不改变新尝试资格。
+                    expect(hall.post("/hold-proof/cancel", {"attempt": 2}), 201)
+                    expect(hall.post("/hold-proof/open", {
+                        "sample": "2", "lead": "c", "side": "0", "route": "r-c"}), 201)
+                    fresh = json.loads(expect(hall.get("/hold-proof/status.json", attempt=3), 200))
+                    assert fresh["status"] == "waiting", fresh
+                    print("联测 #2 取消后另开为 #3，迟到旧实据不改变资格，仍为待核。", flush=True)
+            finally:
+                server_module.HOLD_GATEWAY = previous
+
+
 def start(host, port):
     if host != "127.0.0.1":
         raise ValueError("工作台仅监听 127.0.0.1")
@@ -160,8 +236,10 @@ def main():
     elif args.command == "verify":
         subprocess.run([sys.executable, "-B", "check_project.py"], check=True)
         exercise(check_fault=True)
+        hold_proof_demo()
     else:
         exercise(check_fault=False)
+        hold_proof_demo()
 
 
 if __name__ == "__main__":

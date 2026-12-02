@@ -9,7 +9,6 @@ from drawing.store import Conflict, transaction
 from web.server import connect, parse_fields
 from web.views import form, hidden, input_field, page, required, text
 
-
 ACTIONS = {"clamp": ("grip", "release"), "walk": ("start", "finish")}
 TITLES = {"clamp": "夹台实况", "walk": "校样桌实况"}
 BUTTONS = {"grip": "实夹", "release": "实解", "start": "实际起步", "finish": "实际完成"}
@@ -24,6 +23,29 @@ def initialize(db, role):
         db.execute("""CREATE TABLE IF NOT EXISTS station_event (
             seq INTEGER PRIMARY KEY, operation TEXT NOT NULL UNIQUE,
             action TEXT NOT NULL, subject TEXT NOT NULL, opening INTEGER REFERENCES station_event(seq))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS release_todo (
+            slot INTEGER PRIMARY KEY CHECK (slot = 1), operation TEXT NOT NULL, subject TEXT NOT NULL)""")
+
+
+def queue_release(db, operation, subject):
+    """夹台暂缓解夹：只登记待办，不产生实解实记。"""
+    with transaction(db):
+        if db.execute("SELECT role FROM station_role WHERE slot = 1").fetchone()[0] != "clamp":
+            raise ValueError("只有夹台可暂缓解夹")
+        if db.execute("SELECT 1 FROM release_todo WHERE slot = 1").fetchone() is not None:
+            raise Conflict("已有一条解夹待办")
+        previous = db.execute("SELECT action, subject FROM station_event WHERE operation = ?",
+                              (operation,)).fetchone()
+        if previous is not None:
+            if previous != ("release", subject):
+                raise Conflict("原操作号的动作或对象不同")
+            return
+        db.execute("INSERT INTO release_todo VALUES (1, ?, ?)", (operation, subject))
+
+
+def pending_release(db):
+    row = db.execute("SELECT operation, subject FROM release_todo WHERE slot = 1").fetchone()
+    return None if row is None else {"operation": row[0], "subject": row[1]}
 
 
 def event(row):
@@ -36,7 +58,10 @@ def state(db, role):
     rows = [event(row) for row in db.execute(
         "SELECT seq, operation, action, subject, opening FROM station_event ORDER BY seq")]
     active = rows[-1] if rows and rows[-1]["action"] == ACTIONS[role][0] else None
-    return {"role": role, "active": active, "events": rows}
+    snapshot = {"role": role, "active": active, "events": rows}
+    if role == "clamp":
+        snapshot["release_pending"] = pending_release(db)
+    return snapshot
 
 
 def record(db, role, fields):
@@ -59,6 +84,10 @@ def record(db, role, fields):
         opening = active["seq"] if active is not None else None
         seq = db.execute("INSERT INTO station_event (operation, action, subject, opening) VALUES (?, ?, ?, ?)",
                          (operation, action, subject, opening)).lastrowid
+        if role == "clamp" and action == "release":
+            # 实解落库后，对应的解夹待办改报为已解夹并清除。
+            db.execute("DELETE FROM release_todo WHERE slot = 1 AND operation = ? AND subject = ?",
+                       (operation, subject))
         return event((seq, operation, action, subject, opening))
 
 
@@ -91,8 +120,16 @@ def station_page(role, snapshot, message="", status=200):
     controls = "".join(form("/record", hidden("action", action) + input_field("operation", "操作号")
                             + input_field("subject", "现场对象") + f"<button>{BUTTONS[action]}</button>")
                        for action in ACTIONS[role])
+    if role == "clamp":
+        controls += form("/release-pending", input_field("operation", "解夹操作号")
+                         + input_field("subject", "现场对象") + "<button>暂缓解夹（登记待办）</button>")
+    pending = ""
+    if role == "clamp" and snapshot.get("release_pending"):
+        todo = snapshot["release_pending"]
+        pending = (f'<p id="release-pending">解夹待办：操作号 {text(todo["operation"])}，'
+                   f'对象 {text(todo["subject"])}（尚未实解）</p>')
     events = text(json.dumps(snapshot["events"], ensure_ascii=False, indent=2))
-    return page(TITLES[role], f"<p>{text(caption)}</p><p>{text(message)}</p>{controls}<pre>{events}</pre>", status)
+    return page(TITLES[role], f"<p>{text(caption)}</p>{pending}<p>{text(message)}</p>{controls}<pre>{events}</pre>", status)
 
 
 class StationHandler(BaseHTTPRequestHandler):
@@ -131,6 +168,20 @@ class StationHandler(BaseHTTPRequestHandler):
                         return
                     receipt = record(db, role, fields)
                     message = "实记 #%d，任次 %d" % (receipt["seq"], receipt["cycle"])
+                elif self.command == "POST" and path == "/release-pending":
+                    if role != "clamp":
+                        status, message = 404, "没有此台端入口"
+                    else:
+                        if self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                            raise ValueError("请使用台端表单提交")
+                        length = int(self.headers.get("Content-Length", "0"))
+                        if not 0 <= length <= 65536:
+                            raise ValueError("表单长度无效")
+                        fields = parse_fields(self.rfile.read(length).decode("utf-8"))
+                        if self.interrupted("request", path, fields):
+                            return
+                        queue_release(db, required(fields, "operation"), required(fields, "subject"))
+                        message = "解夹待办已登记，尚未实解"
                 elif self.command != "GET" or path not in ("/", "/state"):
                     status, message = 404, "没有此台端入口"
             except Conflict as error:

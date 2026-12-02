@@ -60,3 +60,19 @@ python3 -B -m web.server --demo
 | `GET /sample` | `number` 指定试样号，返回固定打印页。 |
 
 成功读取为 200，新建结果为 201。未知图、版或试样为 404，失效基础版、已结暂并或失效原选为 409，缺字段、无效引用、资格不符或非法接法为 422。冲突校样可正常打开，页面会给出依据。历史图与试样可独立读取。
+
+## 扶边夹持联测
+
+在普通试样页选定一个线端和一条在固定图版上走得通的具名路线，开放一次联测。夹台报实夹、实解，校样桌报实际起步、完成，两台各用独立数据库和本台实记号，没有共同台钟，馆台只凭请求互通。仅当能证明同一次实夹覆盖本趟实走的起步、完成及全程时才可签页；起步前重夹并保持到核定可签，走线中实解后同位重夹仍算中断。夹台可暂缓解夹，解夹待办只在实解后改报已解夹。
+
+| 方法和地址 | 字段和结果 |
+| --- | --- |
+| `GET /hold-proof/open`、`POST /hold-proof/open` | GET 为开放表单；POST 交 `sample,lead,side,route`，成功返回联测页（201）。 |
+| `GET /hold-proof` | `attempt`。显示原样、冻结图版、夹台与校样桌实况、现场办理表单和签发资格。 |
+| `POST /hold-proof/station` | `attempt,station,action,subject,operation`，经馆台向对应台端办理实夹/实解或起步/完成。 |
+| `POST /hold-proof/cancel` | `attempt`。取消未签联测，同一原样另开使用新联测号。 |
+| `POST /hold-proof/issue` | `attempt`。可签则出联测签页（201）；欠证、中断、取消、串用或每件原样超签返回 409 并回显现况且不出件。同号重签复领原件。 |
+| `GET /hold-proof/status.json` | `attempt`。同口径 JSON，含 `clamp`、`walk`、`status`（`waiting/interrupted/eligible/cancelled/issued`）和 `number`。 |
+| `GET /hold-proof/receipt`、`GET /hold-proof/receipt.json` | `number`。凭签页号取打印页或同件 JSON，含冻结图版、线端、路线、实夹与实走任次及整程依据。 |
+
+台端原始入口 `POST /record`（字段 `operation,action,subject`）与 `POST /release-pending`（夹台暂缓解夹）仍可在练习台直接使用；原始操作同号同参可复查原实记，同号异参返回 409。台端不可达时馆台把相关实况标为未核实，相关办理返回 503。每件普通原样至多签一张联测签页，原有普通试样签发与领取不受影响。
